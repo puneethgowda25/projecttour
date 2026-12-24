@@ -1,0 +1,3 @@
+[
+  {"id": "talks-to", "question": "What does web-frontend talk to?", "must_include": ["web-frontend"]}
+]

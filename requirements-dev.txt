@@ -1,0 +1,2 @@
+# Dev/test-only tools (not needed in the deployed container)
+pytest==9.2.0

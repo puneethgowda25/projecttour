@@ -1,0 +1,25 @@
+# Python virtual environment (recreate with: python3 -m venv .venv)
+.venv/
+__pycache__/
+*.pyc
+
+# Local config — may hold machine-specific values. Commit .env.example instead.
+.env
+
+# Never commit credentials of any kind
+*.json.key
+*credentials*.json
+service-account*.json
+
+# Local cache of collected project maps
+.cache/
+
+# Real project names, service names and account numbers (this repo is public)
+evals/chat_*.json
+!evals/chat_example.json
+
+# Keys, backups and local review reports
+*.pem
+*.key
+*.tar.gz
+anti-slop/

@@ -1,0 +1,14 @@
+# Keep the image small and free of local or secret files.
+.venv/
+.cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+.env
+*.json.key
+*credentials*.json
+service-account*.json
+tests/
+scripts/
+evals/
+*.md

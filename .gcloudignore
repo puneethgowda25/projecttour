@@ -1,0 +1,12 @@
+# Files NOT uploaded to Cloud Build by `gcloud run deploy --source .`
+# (separate from .dockerignore: this decides what leaves your machine at all).
+.venv/
+.cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+.env
+*.json.key
+*credentials*.json
+service-account*.json
+.git/

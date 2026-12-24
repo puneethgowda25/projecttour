@@ -1,0 +1,11 @@
+# Exact versions (==) so every machine and the Cloud Run container use identical libraries.
+# Pinned 2026-12-23 (BigQuery libraries removed 2026-12-24). Upgrade deliberately, then re-run check_setup.py.
+google-cloud-asset==4.5.0                  # Cloud Asset Inventory client (list every resource)
+google-genai==3.12.0                       # Gemini SDK (works with Vertex AI)
+python-dotenv==1.2.4                       # Loads settings from .env
+fastapi==0.168.4                           # web API (Phase 6)
+uvicorn==0.58.0                            # web server that runs FastAPI
+markdown-it-py==4.4.0                      # tour markdown -> HTML, with raw HTML disabled (XSS-safe)
+authlib==1.10.0                            # Sign in with Google (OAuth/OpenID Connect): redirect, callback, ID-token checks
+itsdangerous==2.2.0                        # signs the login cookie (used by Starlette's SessionMiddleware)
+httpx==0.29.0                              # HTTP client Authlib uses to talk to Google (also used by tests)
