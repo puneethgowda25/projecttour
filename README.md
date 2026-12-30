@@ -14,7 +14,7 @@ never contents (no table rows, no bucket files, no secret values).
 | Priority | P1 |
 | Target date | 11 Jan |
 | Type | Standalone web app (desktop browser) |
-| Status | Phases 1–7 done + simplified to Cloud Asset Inventory only; running on Cloud Run with Google sign-in |
+| Status | Phases 1–8 done: on Cloud Run with Google sign-in, a project dropdown and an easier tour |
 
 ---
 
@@ -22,9 +22,9 @@ never contents (no table rows, no bucket files, no secret values).
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  BROWSER: project ID input · tour panel · chat panel         │
+│  BROWSER: sign-in · project dropdown · tour · chat           │
 └─────────────────────────────┬────────────────────────────────┘
-                              │ HTTPS (JSON), via gcloud proxy
+                              │ HTTPS (JSON), Google sign-in required
 ┌─────────────────────────────▼────────────────────────────────┐
 │  BACKEND (Python + FastAPI, on Cloud Run)                    │
 │                                                              │
@@ -97,7 +97,10 @@ runs it and returns real data, and Gemini repeats until it can answer from facts
 | `google-cloud-asset` client library | Python wrapper for Asset Inventory |
 | `google-genai` SDK | Calling Gemini, tool calling |
 | FastAPI + Uvicorn | Web server (Phase 6) |
-| Cloud Run + Docker (built by Cloud Build) | Hosting (Phase 7), private, runs as the read-only service account |
+| Cloud Run + Docker (built by Cloud Build) | Hosting (Phase 7), runs as the read-only service account |
+| Google sign-in (OAuth 2.0 / OpenID Connect) + Authlib | Who the user is (Phase 8) |
+| Secret Manager | The 2 login secrets (Phase 8) |
+| Cloud Resource Manager API | Finds project ids for the dropdown |
 
 **Our logic**
 
@@ -112,7 +115,8 @@ runs it and returns real data, and Gemini repeats until it can answer from facts
 | Prompts | Tour and chat instructions; answer only from data |
 | Tools + agent loop | Functions Gemini can call, and the think→call→observe loop |
 | Cache | One snapshot per project |
-| API + web UI | `/tour` and `/chat` endpoints, one HTML page |
+| Login and access rule | Sign in with Google; a project is shown only to its own organization |
+| API + web UI | Project list, `/tour` and `/chat` endpoints, one HTML page |
 
 **Deliberate choice: no agent framework** (such as ADK or LangChain) for the first build. The agent loop is
 about 30 lines; writing it by hand shows exactly how agents work and keeps debugging simple.
@@ -162,11 +166,13 @@ projecttour/
 ├── .gcloudignore        ← what never leaves your machine on deploy (.env, .cache, .venv)
 ├── app/
 │   ├── config.py        ← Settings: all config from env vars, in one place
-│   ├── models.py        ← dataclasses: Resource, IamPolicy, Dataset, Table, Transfer, JobRecord, Snapshot
+│   ├── models.py        ← dataclasses: Resource, IamPolicy, CollectorReport, Snapshot
 │   ├── redact.py        ← strips secret values from every config (keep names, drop values)
 │   ├── pipeline.py      ← Phase 6: collect → map → summary → tour, with the .cache files (shared by web + scripts)
+│   ├── projects.py      ← Phase 8: which projects the agent can read (the dropdown)
 │   ├── web/             ← Phase 6: the web app
 │   │   ├── main.py        ← FastAPI app factory: routes, security headers, sessions, locks
+│   │   ├── auth.py        ← Phase 8: Google sign-in + the organization rule
 │   │   └── static/        ← app.html + app.js + app.css (one page, no build step)
 │   ├── agent/           ← Phases 4-5: Gemini
 │   │   ├── gemini.py      ← creates the Vertex AI client (ADC, no keys)
@@ -195,8 +201,9 @@ projecttour/
 │   ├── build_map.py           ← Phase 3: snapshot → .cache/map-*.json + summary-*.json (offline)
 │   ├── generate_tour.py       ← Phase 4: summary → Gemini → .cache/tour-*.md + check report
 │   ├── chat.py                ← Phase 5: chat in the terminal (or --ask), shows every tool step
-│   ├── setup_service_account.sh ← Phase 7: read-only identity + 2 one-permission custom roles (admin runs once)
-│   ├── deploy.sh              ← Phase 7: Cloud Build → private Cloud Run service
+│   ├── setup_service_account.sh ← Phase 7: read-only identity + its 3 roles (once per target project)
+│   ├── setup_login_secrets.sh   ← Phase 8: the 2 login secrets in Secret Manager
+│   ├── deploy.sh              ← Phase 7: Cloud Build → Cloud Run service
 │   └── eval_chat.py           ← Phase 5: run the chat eval set (answer key) against the real agent
 ├── evals/
 │   └── chat_<project>.json ← questions + answer key (git-ignored: real names). See chat_example.json
@@ -206,7 +213,9 @@ projecttour/
 │   ├── test_projectmap.py ← end-to-end map on a tiny fake project
 │   ├── test_tour.py       ← prompt + tour checks with a FAKE Gemini (no cost, no network)
 │   ├── test_agent.py      ← tools + agent loop with a SCRIPTED fake Gemini
-│   └── test_web.py        ← every endpoint, with a fake collector + fake Gemini (incl. XSS, bad ids)
+│   ├── test_auth.py       ← who is accepted or refused, and failing closed
+│   ├── test_projects.py   ← project discovery with a fake HTTP session
+│   └── test_web.py        ← every endpoint, with fakes (incl. XSS, bad ids, other organizations)
 └── .cache/              ← saved snapshots (git-ignored)
 ```
 
@@ -222,8 +231,10 @@ gcloud auth login                         # for the gcloud CLI
 gcloud auth application-default login     # for Python code (ADC)
 gcloud config set project my-project
 
-# 2. Enable the APIs (one-time per project)
-gcloud services enable cloudasset.googleapis.com aiplatform.googleapis.com
+# 2. Enable the APIs (one-time, host project)
+gcloud services enable cloudasset.googleapis.com aiplatform.googleapis.com \
+  cloudresourcemanager.googleapis.com secretmanager.googleapis.com \
+  run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
 
 # 3. Python environment
 #    (Debian/Ubuntu may first need: sudo apt install python3.13-venv)
@@ -255,18 +266,27 @@ bash scripts/create_sample_data.sh
 .venv/bin/python -m scripts.chat --ask "What does web-frontend talk to?" --ask "Who can change it?"
 .venv/bin/python -m scripts.eval_chat                              # 7 questions, ~2 min, ~180k tokens
 
-# 7e. Run the web app (local only: 127.0.0.1), then open http://127.0.0.1:8080
-.venv/bin/uvicorn app.web.main:app --host 127.0.0.1 --port 8080
+# 7e. Run the web app on your machine, then open http://127.0.0.1:8080
+#     Needs OAUTH_CLIENT_ID and ALLOWED_ORGS in .env, the secrets from step 9, and
+#     http://127.0.0.1:8080/auth/callback listed as a redirect URI on the OAuth client.
+#     Locally the app reads Google Cloud with YOUR login, not the agent's.
+OAUTH_CLIENT_SECRET="$(gcloud secrets versions access latest --secret projecttour-oauth-client-secret)" \
+SESSION_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" \
+.venv/bin/uvicorn --factory app.web.main:create_app --host 127.0.0.1 --port 8080
 
 # 8. Run unit tests
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 
-# 9. Deploy to Cloud Run (Phase 7). Admin login; safe to re-run. Then open via the proxy.
-bash scripts/setup_service_account.sh      # once per host/target project
-bash scripts/deploy.sh                     # ~3-5 min; new revision each run
-gcloud run services proxy projecttour --region asia-south1 --project my-project --port 8080
-#    → open http://localhost:8080 (uses YOUR Google login; the service itself is private)
+# 9. One-time setup for deploying (admin login; safe to re-run)
+bash scripts/setup_service_account.sh      # once per target project: TARGET_PROJECT=... bash ...
+#     In the Cloud Console: OAuth consent screen (Internal), then an OAuth client of type
+#     "Web application" with redirect URI https://<service>-<project number>.<region>.run.app/auth/callback
+#     Put its Client ID in .env as OAUTH_CLIENT_ID.
+bash scripts/setup_login_secrets.sh        # asks for the Client secret (hidden)
+
+# 10. Deploy (about 3-5 minutes; new revision each run), then open the printed address
+bash scripts/deploy.sh
 ```
 
 ---
@@ -284,6 +304,7 @@ gcloud run services proxy projecttour --region asia-south1 --project my-project 
 | 6 | Web app | FastAPI endpoints + simple UI | ✅ Done (2026-12-23) |
 | 7 | Deploy | Cloud Run with read-only service account | ✅ Done (2026-12-23) |
 | 7b | Simplify | Cloud Asset Inventory only: BigQuery enrichers removed, agent down to 2 roles | ✅ Done (2026-12-24) |
+| 8 | Login and usability | Google sign-in, organization rule, new UI, project dropdown, easier tour | ✅ Done (2026-12-30) |
 
 > Phase notes below are a **history**. The BigQuery enrichers built in Phases 2–5 (table
 > metadata, job-history lineage, scheduled-query details, `trace_data_flow`) were removed in
@@ -704,6 +725,9 @@ memory (lost on restart, not shared across Cloud Run instances); Collect runs in
 
 ### Phase 7: Deploy to Cloud Run (notes)
 
+> History. Phase 8 replaced the private service and `gcloud run services proxy` with Google
+> sign-in in the app. Use the setup steps in §5 and the Phase 8 notes.
+
 ```
 your laptop ── gcloud run services proxy ──► Cloud Run "projecttour" (asia-south1, PRIVATE)
    (your Google login)                         │  runs as projecttour-agent (5 read-only roles)
@@ -807,6 +831,67 @@ explain. Add a source only when the goal truly needs a fact that the generic sou
 
 ---
 
+### Phase 8: Login and usability (notes)
+
+**Goal:** let colleagues open the app safely from a browser, with no `gcloud proxy`.
+
+```
+browser ─► "Sign in with Google" ─► Google checks the password ─► back to /auth/callback
+                                                                    │ app verifies the ID token
+                                                                    ▼
+                                             signed session cookie (8 hours)
+every /api request ─► signed in? ─► is this project in YOUR organization? ─► answer
+```
+
+**The pieces**
+
+| Piece | What it is | Why |
+|---|---|---|
+| OAuth consent screen (Internal) | The screen Google shows at sign-in | "Internal" means only our Workspace accounts |
+| OAuth client ID + secret | The app's own identity towards Google | Google knows which app is asking; the secret stays on the server |
+| `hd` claim | The Workspace domain, signed by Google | An email address alone is not proof of membership |
+| `ALLOWED_ORGS` | organization id = domain | Says whose projects each domain may see |
+| Session cookie | Signed, HttpOnly, SameSite=Lax, Secure | Can't be forged or read by scripts |
+| Secret Manager | Client secret + session key | Secrets never go into code or `.env`; only the agent can read these two |
+
+**The rule: you see a project only if its organization maps to your domain.** Signing in
+proves who you are; it does not give you any Google Cloud access. The reading is always done
+by `projecttour-agent`, so a project also needs that account's roles.
+
+**Why the service became public.** Cloud Run now allows unauthenticated requests because the
+**app** checks sign-in. That makes the app's own checks the only guard, so: every `/api` route
+except `/api/health` requires a user, project routes also apply the organization rule, the app
+refuses to start without login settings (**fail closed**), and tests cover forged cookies,
+other organizations and cross-site requests.
+
+To let another organization in, add it to `ALLOWED_ORGS` (`<org id>=<domain>`, comma
+separated) and deploy. An Internal consent screen only admits our own Workspace, so outside
+users would also need an External screen and Google's review.
+
+**Usability**
+
+| Change | Why |
+|---|---|
+| New UI: journey steps, "at a glance" bar, suggested questions | The first screen said little about what to do next |
+| Project dropdown | Nobody has to remember a project id |
+| One button: **Open** / **Collect** / **Refresh** | Two buttons (Load, Collect) were confusing |
+| Tour prompt `tour-v4` | Summary first, plain words, services explained, "Check these first" |
+| Contrast, touch sizes, keyboard | UI review: readable and usable without a mouse |
+
+**Lessons**
+1. **`hidden` can be overridden by CSS** such as `display: flex`. Add `[hidden] { display: none !important }`.
+2. **Browsers cache CSS and JS.** A version in the file address (`?v=...`) stops a new page using old styles.
+3. **Never screenshot a secret.** If one is seen, create a new one and delete the old.
+4. **Removing a button removes a way of doing something.** Without Load, typed ids needed Enter; users don't guess that.
+5. **Built-in browser widgets vary.** The `datalist` dropdown didn't open on click, so we wrote a small one.
+
+**Known limits**
+- Anyone in an allowed domain can see every project the agent can read in that organization,
+  including who has access. Grant the agent only projects that may be shared that widely.
+- Saved snapshots and tours are in the container's temporary storage: a deploy or an idle
+  shutdown clears them. A Cloud Storage cache would keep them.
+- The page's JavaScript has no automated tests; check it in a browser.
+
 ### Project dropdown
 
 The project box offers every project the agent can read in **your organization**. Add one with:
@@ -882,6 +967,13 @@ Manager API (`cloudresourcemanager.googleapis.com`).
 - **Custom role:** an IAM role you define with exactly the permissions you choose.
 - **Least privilege:** grant only the permissions a job needs, nothing more.
 - **`run.invoker`:** the permission to call a private Cloud Run service.
+- **OAuth 2.0:** the standard for letting an app ask Google to vouch for a user.
+- **OpenID Connect (OIDC):** the sign-in layer on OAuth; it returns an ID token saying who you are.
+- **Consent screen:** what Google shows the user when an app asks to sign them in.
+- **`hd` claim:** the Google Workspace domain inside the ID token.
+- **Session cookie:** a signed note in the browser that keeps you signed in.
+- **CSRF (cross-site request forgery):** another website making your browser send a request as you.
+- **Fail closed:** if a safety setting is missing, refuse to run instead of running open.
 - **Identity token:** a short-lived token proving who you are; the proxy adds yours to each request.
 
 ## 8. Decision log
@@ -926,14 +1018,20 @@ Manager API (`cloudresourcemanager.googleapis.com`).
 | 2026-12-23 | Server renders markdown with HTML disabled; strict CSP | Model output is untrusted in the browser too |
 | 2026-12-23 | Shared `app/pipeline.py` for web + scripts | One code path; routes hold no logic |
 | 2026-12-23 | Local only (127.0.0.1) until a login exists | No login yet |
-| 2026-12-23 | **App login deferred to a later phase** (owner's decision) | Phase 7 deploys without an app login; the Cloud Run service stays private (IAM-only, no public access) and is opened through `gcloud run services proxy` |
+| 2026-12-23 | **App login deferred to a later phase** (owner's decision) | *(superseded 2026-12-24: app login added)* Phase 7 deploys without an app login; the Cloud Run service stays private (IAM-only, no public access) and is opened through `gcloud run services proxy` |
 | 2026-12-23 | In-memory chat sessions (LRU, 100) for now | Simple; revisit for multi-instance Cloud Run |
 | 2026-12-23 | Deploy with `gcloud run deploy --source` (Cloud Build) | No local Docker needed; one command |
 | 2026-12-23 | Region `asia-south1` for Cloud Run (Gemini stays `global`) | Close to the owner; Gemini availability unaffected |
 | 2026-12-23 | Custom role with only `aiplatform.endpoints.predict` instead of `aiplatform.user` | `aiplatform.user` has 208 write permissions |
 | 2026-12-23 | Custom role with only `bigquery.transfers.get` *(superseded 2026-12-24: BigQuery enrichers removed)* | Verified `metadataViewer` lacks it; predefined roles that have it also grant writes |
-| 2026-12-23 | Private service + `gcloud run services proxy` until app login exists | Tour data (access, configs) must not be public |
+| 2026-12-23 | Private service + `gcloud run services proxy` until app login exists *(superseded 2026-12-24)* | Tour data (access, configs) must not be public |
 | 2026-12-23 | `max-instances 1`, cache in `/tmp` | In-memory sessions and cache stay consistent; acceptable for one team; Cloud Storage cache later |
 | 2026-12-24 | **Cloud Asset Inventory as the only data source** (owner's decision); BigQuery enrichers removed | Goal is to list everything, simply. Asset Inventory already covers BigQuery resources. Trade-off: no activity/lineage, row counts or freshness |
 | 2026-12-24 | Agent roles: `cloudasset.viewer` + Gemini caller only | Fewest permissions that cover the goal |
 | 2026-12-24 | A resource that is part of a shown parent is judged via the parent | Tables in a dataset aren't referenced by config; flagging each "not connected" was noise |
+| 2026-12-24 | App login with Google sign-in; Cloud Run allows unauthenticated requests *(replaces the private service + proxy)* | Colleagues need a browser address; the app enforces sign-in |
+| 2026-12-24 | Access rule: the project's organization must map to the user's domain | Simplest rule that keeps one company's projects from another; stricter options later |
+| 2026-12-24 | Login secrets in Secret Manager, access per secret | No secrets in code or `.env` |
+| 2026-12-30 | Project dropdown from Resource Manager, with a one-permission role per target | A new project appears without a redeploy |
+| 2026-12-30 | Own dropdown instead of `datalist`; one Open/Collect/Refresh button | Reliable to open; one obvious action |
+| 2026-12-30 | Tour prompt v4: plain language, summary first | Owner found the tour hard to follow |

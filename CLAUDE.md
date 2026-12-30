@@ -40,7 +40,11 @@ per-service collectors, APIs or roles** (BigQuery enrichers were deliberately re
 - **Redact before store or prompt.** Every resource config passes through `app/redact.py`
   before it is saved or sent to Gemini. Keep names, drop values. When unsure, redact. Any new
   sensitive pattern needs a unit test in `tests/test_redact.py`.
-- **No API keys or secrets** in code or `.env`. Auth is ADC only.
+- **No API keys or secrets** in code or `.env`. Google Cloud auth is ADC only. The 2 login
+  secrets live in Secret Manager; never print them or write them to a file.
+- **This repo is public.** Committed files hold no real project ids, organization numbers,
+  domains, service names or security findings: use placeholders (`my-project`, `example.com`).
+  Real values stay in git-ignored `.env` and `evals/chat_*.json`. Scan before every push.
 - Enforce safety with IAM and code, not with prompts.
 - **Exception:** `scripts/create_sample_data.sh` is a dev-only setup script that writes sample
   data using the developer's own login. It is never imported or called by app code.
@@ -96,18 +100,27 @@ per-service collectors, APIs or roles** (BigQuery enrichers were deliberately re
     is wrong before changing either.
   - Eval cases live in `evals/chat_<project>.json` (question, must_include, any_of).
 - Web (Phase 6): `app/pipeline.py` holds the steps (collect, overview, tour, cache files);
-  `app/web/main.py` (`create_app(collector, gemini_client)`) only validates input and formats output.
+  `app/web/main.py` (`create_app(...)`) only validates input, checks access and formats output.
   - Every project id goes through `pipeline.validate()` before touching a file (path traversal).
   - Model output reaches the browser only as server-rendered markdown with HTML disabled
     (`MARKDOWN`); in `app.js` use `textContent`, never `innerHTML`, for anything else. Keep the CSP.
-  - Bind to `127.0.0.1` until an app login exists (deferred to a later phase). On Cloud Run, never
-    use `--allow-unauthenticated` until then: keep the service private (IAM) and use `gcloud run services proxy`.
+- Login (Phase 8): the service is public on Cloud Run, so **the app's checks are the only guard**.
+  - `app/web/auth.py`: Google sign-in; `hd` must be an allowed Workspace domain.
+  - Every new `/api` route depends on `current_user`; anything about a project depends on
+    `allowed_project` (organization rule). Only `/api/health` is open.
+  - Keep fail-closed config, the Origin check on POSTs, the session cookie flags and the CSP.
+  - `create_app` takes fakes for collector, Gemini, login, organization lookup and project
+    lister; tests must pass them (no network).
+- UI: `hidden` must win over CSS `display` rules. Assets are versioned (`?v=`). White text needs
+  4.5:1 contrast (use `--fill`). Controls are at least 44px on touch screens. No endless motion
+  except loading indicators. There are no JS tests and no Node here: check changes in a browser.
 - Deploy (Phase 7): `scripts/deploy.sh` (Cloud Build from `Dockerfile` → Cloud Run `projecttour`,
   `asia-south1`, runs as `projecttour-agent`, `--max-instances 1`). Config via `--set-env-vars`.
   - Keep `.env`, `.cache`, `.venv` and credentials in both `.gcloudignore` and `.dockerignore`.
   - The image contains only `app/` and runs as a non-root user.
-  - After a deploy, verify: anonymous request → 403, Collect has no `collector_warnings`, tour check
-    PASS with `finish_reason` STOP.
+  - A deploy clears the saved snapshots and tours (`/tmp`).
+  - After a deploy, verify: page → 200, `/api/me` without sign-in → 401, Collect has no
+    `collector_warnings`, tour check PASS with `finish_reason` STOP.
   - New endpoint → test in `tests/test_web.py` with the fake collector/Gemini (no network).
 - Keep decision logic in pure functions (like `references.Resolver`, `facts.extract_facts`) and unit-test them in
   `tests/` with fake objects (`types.SimpleNamespace`); tests must not need network access.
@@ -126,11 +139,14 @@ bash scripts/create_sample_data.sh                                   # dev-only 
 .venv/bin/python -m scripts.generate_tour [--project ID]             # Gemini tour + automatic check
 .venv/bin/python -m scripts.chat [--ask "question" ...]              # chat; shows tool steps
 .venv/bin/python -m scripts.eval_chat [--only CASE_ID]               # chat eval set (real Gemini)
-.venv/bin/uvicorn app.web.main:app --host 127.0.0.1 --port 8080       # web app (local only)
+# web app on your machine (needs the login settings, see README setup step 7e):
+OAUTH_CLIENT_SECRET="$(gcloud secrets versions access latest --secret projecttour-oauth-client-secret)" \
+SESSION_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" \
+.venv/bin/uvicorn --factory app.web.main:create_app --host 127.0.0.1 --port 8080
 .venv/bin/python -m pytest -q                                        # unit tests
-bash scripts/setup_service_account.sh                                # Phase 7: read-only identity (admin, once)
-bash scripts/deploy.sh                                               # Phase 7: build + deploy (private)
-gcloud run services proxy projecttour --region asia-south1 --project my-project --port 8080  # open it
+bash scripts/setup_service_account.sh                                # identity + roles (TARGET_PROJECT=... per project)
+bash scripts/setup_login_secrets.sh                                  # the 2 login secrets
+bash scripts/deploy.sh                                               # build + deploy
 ```
 
 ## Dev data
@@ -139,4 +155,6 @@ gcloud run services proxy projecttour --region asia-south1 --project my-project 
 
 ## Settings (.env)
 `GOOGLE_CLOUD_PROJECT` (host), `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI`,
-`GEMINI_MODEL`, `TARGET_PROJECT_ID` (project being toured). Optional limit: `MAX_ASSETS`.
+`GEMINI_MODEL`, `TARGET_PROJECT_ID` (project opened first), `OAUTH_CLIENT_ID`, `ALLOWED_ORGS`.
+Optional limit: `MAX_ASSETS`. From Secret Manager, not `.env`: `OAUTH_CLIENT_SECRET`,
+`SESSION_SECRET`.
