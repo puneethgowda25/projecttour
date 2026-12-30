@@ -26,11 +26,12 @@
       <label for="project" class="visually-hidden">Project ID</label>
       <div class="field">
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5 12 3l9 4.5-9 4.5-9-4.5Zm0 4.5 9 4.5 9-4.5M3 16.5 12 21l9-4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-        <input id="project" name="project" required autocomplete="off" spellcheck="false" placeholder="project-id"
+        <input id="project" name="project" required autocomplete="off" spellcheck="false" placeholder="Select or type a project"
+               role="combobox" aria-expanded="false" aria-controls="project-list" aria-autocomplete="list"
                pattern="[a-z][a-z0-9\-]{4,28}[a-z0-9]" title="A Google Cloud project id, e.g. my-project-123">
+        <ul id="project-list" class="project-list" role="listbox" aria-label="Your projects" hidden></ul>
       </div>
-      <button type="submit">Load</button>
-      <button type="button" id="collect" class="ghost" title="Read the project again from Google Cloud (read-only, ~20 s)">Collect</button>
+      <button type="button" id="collect" class="ghost" hidden>Collect</button>
     </form>
 
     <div class="account">
@@ -78,7 +79,7 @@
       </div>
       <div id="stats" class="stats"></div>
       <article id="tour" class="markdown">
-        <p class="empty">Enter a project ID and click <strong>Load</strong>. Names in the tour are clickable: click one to ask about it.</p>
+        <p class="empty">Pick a project at the top, or type its ID and press <strong>Enter</strong>. Names in the tour are clickable: click one to ask about it.</p>
       </article>
     </section>
 

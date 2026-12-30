@@ -91,6 +91,18 @@ button:disabled { opacity: .55; cursor: progress; transform: none; }
   display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 40px; width: 280px;
   background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px;
 }
+.field { position: relative; }
+.field::after { content: "▾"; color: #93a0bd; pointer-events: none; }
+.project-list {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 20; margin: 0; padding: 6px;
+  max-height: 320px; overflow-y: auto; list-style: none; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, .25);
+}
+.project-list li {
+  display: flex; align-items: center; min-height: 40px; padding: 0 10px; border-radius: 8px;
+  font-family: var(--mono); font-size: 14px; cursor: pointer;
+}
+.project-list li:hover, .project-list li[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
 .field:focus-within { border-color: #2dd4bf; box-shadow: 0 0 0 3px rgba(45, 212, 191, .2); }
 .field svg { width: 18px; height: 18px; color: #93a0bd; }
 .field input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font-family: var(--mono); font-size: 14px; color: #fff; }

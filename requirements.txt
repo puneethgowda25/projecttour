@@ -9,3 +9,4 @@ markdown-it-py==4.4.0                      # tour markdown -> HTML, with raw HTM
 authlib==1.10.0                            # Sign in with Google (OAuth/OpenID Connect): redirect, callback, ID-token checks
 itsdangerous==2.2.0                        # signs the login cookie (used by Starlette's SessionMiddleware)
 httpx==0.29.0                              # HTTP client Authlib uses to talk to Google (also used by tests)
+requests==2.34.2

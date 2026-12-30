@@ -3,7 +3,7 @@
 # creates a new revision. Run scripts/setup_service_account.sh and scripts/setup_login_secrets.sh first.
 #
 # Key choices (see README "Phase 7" and "Phase 8" notes):
-#   --service-account        runs as the read-only identity, not the default compute SA (editor!)
+#   --service-account        runs as the read-only identity, not the default compute SA (often broad)
 #   --allow-unauthenticated  the URL is reachable by anyone, because the APP now enforces
 #                            "Sign in with Google" + the organization rule on every /api route.
 #   --set-secrets            the 2 login secrets come from Secret Manager, never from a file.

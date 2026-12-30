@@ -4,7 +4,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { project: null, sessionId: null, busy: false };
+const state = { project: null, sessionId: null, busy: false, saved: false };
 
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -32,7 +32,6 @@ function setStatus(text, kind = "") {
 function setBusy(busy) {
   state.busy = busy;
   for (const id of ["collect", "regenerate", "ask", "new-chat"]) $(id).disabled = busy;
-  document.querySelector("#project-form button[type=submit]").disabled = busy;
 }
 
 function el(tag, attrs = {}, text) {
@@ -75,6 +74,8 @@ function writingPlaceholder(message) {
 function renderStats(o) {
   const stats = $("stats");
   stats.replaceChildren();
+  state.saved = true;            // stats exist only when there is a saved copy
+  updateButton();
   const when = new Date(o.collected_at).toLocaleString();
   const items = [
     [`${o.coverage.resources_total}`, "resources"],
@@ -116,13 +117,17 @@ async function loadProject(project) {
   $("tour").replaceChildren(el("p", { className: "empty" }, "Loading…"));
   $("tour-meta").textContent = "";
   $("regenerate").hidden = true;
+  state.saved = false;           // until we know there is a saved copy
+  updateButton();
   try {
     const overview = await api("GET", `/api/projects/${encodeURIComponent(project)}`);
+    if (state.project !== project) return;    // another project was chosen meanwhile
     renderStats(overview);
     if (overview.has_tour) await loadTour(false, true);
     else showGenerateButton();
     setStatus("");
   } catch (err) {
+    if (state.project !== project) return;
     $("stats").replaceChildren();
     if (err.status === 404) {
       journey(1, `Let's tour ${project}`,
@@ -143,8 +148,8 @@ function showGenerateButton() {
 }
 
 async function collect() {
-  const project = $("project").value.trim();
-  if (!$("project").reportValidity()) return;
+  const project = state.project;
+  if (!project) return;
   setBusy(true);
   setStatus(`Collecting ${project} from Google Cloud (read-only)… about 20 seconds`, "busy");
   try {
@@ -159,6 +164,104 @@ async function collect() {
   } finally {
     setBusy(false);
   }
+}
+
+// ---- project dropdown ----------------------------------------------------------------------
+// Our own list, not <datalist>: browsers don't reliably open that one on click.
+const picker = { all: [], shown: [], active: -1 };
+
+async function loadProjectList() {
+  try {
+    const r = await api("GET", "/api/projects");
+    picker.all = r.projects;
+    if (r.warning) setStatus(r.warning, "error");
+    if (document.activeElement === $("project")) openList("");   // clicked before the list arrived
+  } catch (err) {
+    if (err.status !== 401) setStatus(err.message, "error");
+  }
+}
+
+function openList(filter) {
+  picker.shown = picker.all.filter((id) => id.includes(filter.trim().toLowerCase()));
+  picker.active = -1;
+  $("project-list").replaceChildren(...picker.shown.map((id, i) => {
+    const option = el("li", { id: `project-option-${i}`, role: "option" }, id);
+    option.addEventListener("mousedown", (e) => e.preventDefault());   // keep focus in the box
+    option.addEventListener("click", () => pickProject(id));
+    return option;
+  }));
+  const open = picker.shown.length > 0;
+  $("project-list").hidden = !open;
+  $("project").setAttribute("aria-expanded", String(open));
+  $("project").removeAttribute("aria-activedescendant");
+}
+
+function closeList() {
+  $("project-list").hidden = true;
+  $("project").setAttribute("aria-expanded", "false");
+  $("project").removeAttribute("aria-activedescendant");
+  picker.active = -1;
+}
+
+function pickProject(id) {
+  $("project").value = id;
+  closeList();
+  if (!state.busy) loadProject(id);
+}
+
+function moveActive(step) {
+  const count = picker.shown.length;
+  if (!count) return;
+  picker.active = picker.active < 0 ? (step > 0 ? 0 : count - 1) : (picker.active + step + count) % count;
+  [...$("project-list").children].forEach((li, i) => li.setAttribute("aria-selected", String(i === picker.active)));
+  $("project").setAttribute("aria-activedescendant", `project-option-${picker.active}`);
+  $("project-list").children[picker.active].scrollIntoView({ block: "nearest" });
+}
+
+// The one button next to the box. Its label says what it will do:
+// Open (another project is typed), Collect (no saved copy yet), Refresh (read it again).
+function buttonMode() {
+  const typed = $("project").value.trim();
+  if (typed && typed !== state.project) return "Open";
+  return state.saved ? "Refresh" : "Collect";
+}
+
+function updateButton() {
+  const button = $("collect");
+  button.hidden = !state.project && !$("project").value.trim();
+  button.textContent = buttonMode();
+  button.title = { Open: "Open the project in the box", Collect: "Read this project from Google Cloud (read-only)",
+    Refresh: "Read this project again from Google Cloud (read-only)" }[button.textContent];
+}
+
+function onButtonClick() {
+  if (buttonMode() !== "Open") collect();
+  else if ($("project").reportValidity()) loadProject($("project").value.trim());
+}
+
+function setUpProjectBox() {
+  const box = $("project");
+  // Opening shows every project; typing narrows the list.
+  box.addEventListener("focus", () => { box.select(); openList(""); });
+  box.addEventListener("click", () => { if ($("project-list").hidden) openList(""); });
+  box.addEventListener("input", () => { openList(box.value); updateButton(); });
+  box.addEventListener("blur", () => {
+    closeList();
+    if (!box.value.trim()) box.value = state.project || "";
+    updateButton();
+  });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if ($("project-list").hidden) openList("");
+      moveActive(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Enter" && picker.active >= 0) {
+      e.preventDefault();               // pick the highlighted one instead of submitting the text
+      pickProject(picker.shown[picker.active]);
+    } else if (e.key === "Enter" || e.key === "Escape") {
+      closeList();
+    }
+  });
 }
 
 // ---- tour --------------------------------------------------------------------------------
@@ -318,11 +421,12 @@ async function signOut() {
 
 // ---- wire up -----------------------------------------------------------------------------
 document.addEventListener("DOMContentLoaded", async () => {
-  $("project-form").addEventListener("submit", (e) => {
+  $("project-form").addEventListener("submit", (e) => {   // Enter in the box
     e.preventDefault();
     if ($("project").reportValidity()) loadProject($("project").value.trim());
   });
-  $("collect").addEventListener("click", collect);
+  setUpProjectBox();
+  $("collect").addEventListener("click", onButtonClick);
   $("regenerate").addEventListener("click", () => loadTour(true));
   $("new-chat").addEventListener("click", newChat);
   $("chat-form").addEventListener("submit", ask);
@@ -342,10 +446,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     return;
   }
   showApp(me);
+  loadProjectList();   // not awaited: the page shouldn't wait for the list
   if (me.default_project) {
     $("project").value = me.default_project;
     loadProject(me.default_project);
   } else {
-    journey(1, "Welcome to ProjectTour", "Type a Google Cloud project ID at the top and click Load.");
+    journey(1, "Welcome to ProjectTour", "Pick a project at the top, or type its ID and press Enter.");
   }
 });

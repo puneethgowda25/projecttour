@@ -7,7 +7,7 @@
 #  - only app/ is copied: no scripts, tests, .env or .cache inside the image (.dockerignore too).
 #  - non-root user: if the app were ever compromised, it can't change the container's system files.
 #  - Cloud Run tells the app which port to use via $PORT; inside a container we must listen on
-#    0.0.0.0. Access control is Cloud Run IAM (the service is private), not the bind address.
+#    0.0.0.0. Access control is the app's Google sign-in, not the bind address.
 
 FROM python:3.13-slim
 

@@ -67,10 +67,12 @@ def sign_in(client, claims=ANA):
 def make_client(tmp_path, monkeypatch):
     monkeypatch.setenv("CACHE_DIR", str(tmp_path))
 
-    def make(replies=(), signed_in=True):
+    def make(replies=(), signed_in=True, lister=None):
         login = FakeLogin()
         app = create_app(collector=fake_collector, gemini_client=NS(models=ScriptedModels(replies)),
-                         auth=AUTH, login=login, org_lookup=fake_org_lookup)
+                         auth=AUTH, login=login, org_lookup=fake_org_lookup,
+                         project_lister=lister or (lambda: [PROJECT, OTHER_ORG_PROJECT, NO_ORG_PROJECT,
+                                                            UNREADABLE, "Bad_Id"]))
         client = TestClient(app)
         client.login = login
         if signed_in:
@@ -85,6 +87,23 @@ def test_health_and_security_headers(make_client):
     csp = r.headers["content-security-policy"]
     assert "script-src 'self'" in csp and "unsafe-inline" not in csp
     assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_project_list_shows_only_my_organization(make_client):
+    r = make_client().get("/api/projects")
+    assert r.status_code == 200 and r.json() == {"projects": [PROJECT]}
+
+
+def test_project_list_needs_sign_in(make_client):
+    assert make_client(signed_in=False).get("/api/projects").status_code == 401
+
+
+def test_project_list_failure_does_not_break_the_page(make_client):
+    def broken():
+        raise RuntimeError("API not enabled: secret detail")
+    r = make_client(lister=broken).get("/api/projects")
+    assert r.status_code == 200 and r.json()["projects"] == []
+    assert "type a project ID" in r.json()["warning"] and "secret detail" not in r.text
 
 
 def test_page_is_served(make_client):

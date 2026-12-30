@@ -28,8 +28,10 @@ per-service collectors, APIs or roles** (BigQuery enrichers were deliberately re
   resources from app code.
 - **Configuration and metadata only.** Never read table rows, bucket objects, database rows
   or secret values.
-- **Least-privilege IAM.** Service account `projecttour-agent` has exactly two roles (set by
-  `scripts/setup_service_account.sh`): `cloudasset.viewer` (target project) and custom
+- **Least-privilege IAM.** Service account `projecttour-agent` has exactly three roles (set by
+  `scripts/setup_service_account.sh`): `cloudasset.viewer` (target project), custom
+  `projectTourProjectViewer` (only `resourcemanager.projects.get`, target project, for the project
+  dropdown) and custom
   `projectTourGeminiCaller` (only `aiplatform.endpoints.predict`, host project). Never any
   BigQuery data/job role, `aiplatform.user`, editor, or owner.
   A new API need → add the single permission to a custom role, after reading the permission
@@ -54,6 +56,8 @@ per-service collectors, APIs or roles** (BigQuery enrichers were deliberately re
 - Pin exact dependency versions in `requirements.txt` once verified.
 
 ## Code layout
+- `app/projects.py`: `readable_projects()` finds project ids for the dropdown (Resource Manager
+  `projects:search`). Ids only; `/api/projects` filters them with the same organization rule.
 - `app/config.py`: `Settings.from_env()`. The only place that reads env vars (besides `CACHE_DIR` in `pipeline.cache_dir()`).
 - `app/models.py`: dataclasses. Collectors return these; nothing downstream sees raw API objects.
 - `app/collectors/<source>.py`: each exposes `collect(settings) -> (items, warnings)`. Register

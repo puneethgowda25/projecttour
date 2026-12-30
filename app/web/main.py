@@ -41,6 +41,7 @@ from app.collectors import collect_snapshot
 from app.collectors.assets import organization_of
 from app.config import AuthSettings, Settings
 from app.projectmap.build import build_project_map
+from app.projects import readable_projects
 from app.web.auth import GoogleLogin, LoginRefused, User, can_view, user_from_claims
 
 # Uvicorn configures only its own loggers; without this our INFO lines (sign-ins, chat steps)
@@ -51,6 +52,7 @@ STATIC = Path(__file__).parent / "static"
 MAX_SESSIONS = 100
 SESSION_HOURS = 8
 ORG_CACHE_SECONDS = 600      # project -> organization rarely changes; re-check every 10 minutes
+LIST_CACHE_SECONDS = 300     # a newly granted project shows in the dropdown within 5 minutes
 # "commonmark" + html=False: raw <script>/<img onerror> in markdown is escaped, not rendered.
 # markdown-it also refuses javascript: links by default.
 MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
@@ -77,8 +79,9 @@ class ChatRequest(BaseModel):
 
 
 def create_app(collector=collect_snapshot, gemini_client=None, auth: AuthSettings | None = None,
-               login: GoogleLogin | None = None, org_lookup=organization_of) -> FastAPI:
-    """App factory: tests pass a fake collector, Gemini, login and organization lookup."""
+               login: GoogleLogin | None = None, org_lookup=organization_of,
+               project_lister=readable_projects) -> FastAPI:
+    """App factory: tests pass a fake collector, Gemini, login and Google lookups."""
     auth = auth or AuthSettings.from_env()          # fail closed: raises if login isn't configured
     login = login or GoogleLogin(auth.client_id, auth.client_secret)
     allowed_domains = set(auth.allowed_orgs.values())
@@ -90,6 +93,7 @@ def create_app(collector=collect_snapshot, gemini_client=None, auth: AuthSetting
     tools_cache: dict[str, ProjectTools] = {}
     org_cache: dict[str, tuple[str | None, float]] = {}
     collect_locks: dict[str, threading.Lock] = {}
+    project_list: list[tuple[list[str], float]] = []      # at most one cached entry
     lock = threading.Lock()
 
     def origin_of(request: Request) -> str:
@@ -120,11 +124,13 @@ def create_app(collector=collect_snapshot, gemini_client=None, auth: AuthSetting
         org_cache[project] = (org, time.monotonic())
         return org
 
+    def may_view(user: User, project: str) -> bool:
+        return can_view(user.domain, organization(project), auth.allowed_orgs)
+
     def allowed_project(project: str, user: User = Depends(current_user)) -> Settings:
         settings = settings_for(project)                 # 400 for anything that isn't a project id
-        org = organization(project)
-        if not can_view(user.domain, org, auth.allowed_orgs):
-            log.warning("refused %s -> %s (organization %s)", user.email, project, org)
+        if not may_view(user, project):
+            log.warning("refused %s -> %s (organization %s)", user.email, project, organization(project))
             raise HTTPException(403, f"{project} doesn't belong to your organization ({user.domain}).")
         return settings
 
@@ -201,6 +207,29 @@ def create_app(collector=collect_snapshot, gemini_client=None, auth: AuthSetting
             snapshot = pipeline.load_snapshot(project)
             tools_cache[project] = ProjectTools(build_project_map(snapshot), snapshot)
         return tools_cache[project]
+
+    def all_readable() -> list[str]:
+        if not project_list or time.monotonic() - project_list[0][1] >= LIST_CACHE_SECONDS:
+            project_list[:] = [(project_lister(), time.monotonic())]
+        return project_list[0][0]
+
+    @app.get("/api/projects")
+    def list_projects(user: User = Depends(current_user)):
+        """Only the projects this user may open: same organization rule as every other route."""
+        try:
+            readable = all_readable()
+        except Exception:                      # the box still works by typing, so don't fail the page
+            log.exception("could not list projects")
+            return {"projects": [], "warning": "Couldn't list projects. You can still type a project ID."}
+        mine = []
+        for project in readable:
+            try:
+                settings_for(project)          # skip ids the app can't handle
+                if may_view(user, project):
+                    mine.append(project)
+            except (HTTPException, gexc.GoogleAPIError):
+                continue                       # not readable by the agent, or the lookup failed
+        return {"projects": mine}
 
     @app.get("/api/projects/{project}")
     def get_overview(project: str, settings: Settings = Depends(allowed_project)):

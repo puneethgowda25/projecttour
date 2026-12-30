@@ -132,11 +132,12 @@ about 30 lines; writing it by hand shows exactly how agents work and keeps debug
 | Config in `.env`, not code | Project IDs, region, model name are settings. |
 | Thin slice first | Each phase works end to end before the next starts. |
 
-**Read-only IAM roles for the agent's service account `projecttour-agent` (only two):**
+**Read-only IAM roles for the agent's service account `projecttour-agent` (only three):**
 
 | Role | On | Used by |
 |---|---|---|
 | `roles/cloudasset.viewer` | target project | `assets.py`, `iam.py`: every resource, config, IAM |
+| custom `projectTourProjectViewer` = only `resourcemanager.projects.get` | target project | `projects.py`: the project dropdown |
 | custom `projectTourGeminiCaller` = only `aiplatform.endpoints.predict` | host project | Gemini |
 
 Why a custom role for Gemini: `roles/aiplatform.user` has 208 create/update/delete permissions;
@@ -803,6 +804,19 @@ a fresh collect caught this.
 
 **Lesson:** fewer data sources means fewer permissions, less code to secure, and less to
 explain. Add a source only when the goal truly needs a fact that the generic source lacks.
+
+---
+
+### Project dropdown
+
+The project box offers every project the agent can read in **your organization**. Add one with:
+
+```bash
+TARGET_PROJECT=other-project-id bash scripts/setup_service_account.sh
+```
+
+It appears within 5 minutes, without a redeploy. The host project needs the Cloud Resource
+Manager API (`cloudresourcemanager.googleapis.com`).
 
 ---
 
